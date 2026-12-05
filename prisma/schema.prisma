@@ -1,0 +1,418 @@
+// NoChakkar.com: database schema (MariaDB 10.11 / MySQL 8, utf8mb4)
+//
+// Conventions
+//  - Every human-readable field has an English (`En`) and Urdu (`Ur`) column.
+//  - Explicit @db.VarChar / @db.Text sizes everywhere: Prisma's MySQL default
+//    for String is VARCHAR(191), which long Urdu text would overflow.
+//  - The database and tables must use utf8mb4 (utf8mb4_unicode_ci) so Urdu
+//    Nastaliq text stores correctly. deploy.sh sets this before `db push`.
+//  - String lists (keywords, payment methods, source URLs) are JSON arrays,
+//    since MySQL/MariaDB have no native array type.
+//  - Money is whole Pakistani Rupees in INT columns.
+//  - Visitor IPs are never stored raw: `ipHash` = HMAC-SHA256(ip, IP_HASH_SECRET).
+//  - A guide's public URL is /guide/[scopeKey]/[slug], where scopeKey is
+//    "national", a province key or a city slug.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Enums (native ENUM columns in MariaDB)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum Province {
+  ICT
+  PUNJAB
+  SINDH
+  KPK
+  BALOCHISTAN
+  AJK
+  GB
+}
+
+enum GuideScope {
+  NATIONAL
+  PROVINCIAL
+  CITY
+}
+
+enum GuideStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum FeeKind {
+  OFFICIAL
+  INCIDENTAL
+}
+
+enum ReportType {
+  FEE_CHANGE
+  STEP_CHANGE
+  DOCUMENT_CHANGE
+  OFFICE_INFO
+  AGENT_OVERCHARGE
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  APPROVED
+  DISMISSED
+}
+
+enum RequestStatus {
+  OPEN
+  PLANNED
+  PUBLISHED
+  DISMISSED
+}
+
+enum AdminRole {
+  ADMIN
+  EDITOR
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Reference data
+// ─────────────────────────────────────────────────────────────────────────────
+
+model City {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  slug      String   @unique @db.VarChar(60)
+  nameEn    String   @db.VarChar(100)
+  nameUr    String   @db.VarChar(150)
+  province  Province
+  isCapital Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  guides   Guide[]
+  offices  Office[]
+  requests GuideRequest[]
+
+  @@index([province, sortOrder])
+}
+
+model Category {
+  id            String   @id @default(cuid()) @db.VarChar(30)
+  slug          String   @unique @db.VarChar(60)
+  nameEn        String   @db.VarChar(120)
+  nameUr        String   @db.VarChar(180)
+  descriptionEn String   @db.VarChar(300)
+  descriptionUr String   @db.VarChar(400)
+  icon          String   @db.VarChar(40)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  guides Guide[]
+}
+
+model Office {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  slug      String   @unique @db.VarChar(120)
+  nameEn    String   @db.VarChar(200)
+  nameUr    String   @db.VarChar(260)
+  addressEn String   @db.VarChar(500)
+  addressUr String   @db.VarChar(650)
+  mapsUrl   String?  @db.VarChar(600)
+  latitude  Float?
+  longitude Float?
+  timingsEn String?  @db.VarChar(200)
+  timingsUr String?  @db.VarChar(260)
+  phone     String?  @db.VarChar(40)
+  website   String?  @db.VarChar(300)
+  cityId    String?  @db.VarChar(30)
+  city      City?    @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  guides Guide[]
+
+  @@index([cityId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Guides
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Guide {
+  id       String     @id @default(cuid()) @db.VarChar(30)
+  slug     String     @db.VarChar(80)
+  scope    GuideScope
+  scopeKey String     @db.VarChar(40)
+  province Province?
+
+  cityId     String?  @db.VarChar(30)
+  city       City?    @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  categoryId String   @db.VarChar(30)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  officeId   String?  @db.VarChar(30)
+  office     Office?  @relation(fields: [officeId], references: [id], onDelete: SetNull)
+
+  titleEn   String @db.VarChar(200)
+  titleUr   String @db.VarChar(260)
+  summaryEn String @db.Text
+  summaryUr String @db.Text
+
+  estimatedTimeEn   String @db.VarChar(250)
+  estimatedTimeUr   String @db.VarChar(320)
+  processingDaysMin Int?
+  processingDaysMax Int?
+
+  officialFeeHeadline Int
+  agentFeeMin         Int?
+  agentFeeMax         Int?
+  feeNoteEn           String? @db.Text
+  feeNoteUr           String? @db.Text
+  /// JSON array of strings
+  paymentMethods      Json
+
+  eligibilityEn String? @db.Text
+  eligibilityUr String? @db.Text
+
+  status            GuideStatus @default(DRAFT)
+  lastVerifiedAt    DateTime?
+  verifiedCount     Int         @default(0)
+  /// Bumped by "Mark Verified Today"; votes from older cycles stop counting.
+  verificationCycle Int         @default(1)
+  viewCount         Int         @default(0)
+  /// JSON array of URLs the fees/steps were checked against
+  sourceUrls        Json
+  /// Internal note for editors (never rendered publicly).
+  editorNote        String?     @db.Text
+
+  /// JSON array of extra search terms (English, Roman Urdu, Urdu)
+  keywords    Json
+  /// Normalised concatenation of titles, keywords, city, office. Rebuilt on every save.
+  searchText  String    @db.Text
+  publishedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  fees      GuideFee[]
+  documents GuideDocument[]
+  steps     GuideStep[]
+  tips      GuideTip[]
+  faqs      GuideFaq[]
+  votes     VerificationVote[]
+  reports   CommunityReport[]
+
+  resolvedSearches MissingSearch[]
+  resolvedRequests GuideRequest[]
+
+  @@unique([scopeKey, slug])
+  @@index([status, scope])
+  @@index([categoryId, status])
+  @@index([cityId, status])
+  @@index([officeId])
+}
+
+model GuideFee {
+  id         String  @id @default(cuid()) @db.VarChar(30)
+  guideId    String  @db.VarChar(30)
+  guide      Guide   @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  kind       FeeKind @default(OFFICIAL)
+  labelEn    String  @db.VarChar(160)
+  labelUr    String  @db.VarChar(220)
+  amount     Int
+  payAtEn    String? @db.VarChar(200)
+  payAtUr    String? @db.VarChar(260)
+  isHeadline Boolean @default(false)
+  sortOrder  Int     @default(0)
+
+  @@index([guideId, sortOrder])
+}
+
+model GuideDocument {
+  id         String  @id @default(cuid()) @db.VarChar(30)
+  guideId    String  @db.VarChar(30)
+  guide      Guide   @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  labelEn    String  @db.VarChar(250)
+  labelUr    String  @db.VarChar(320)
+  noteEn     String? @db.VarChar(400)
+  noteUr     String? @db.VarChar(500)
+  quantity   Int     @default(1)
+  isOriginal Boolean @default(false)
+  isOptional Boolean @default(false)
+  sortOrder  Int     @default(0)
+
+  @@index([guideId, sortOrder])
+}
+
+model GuideStep {
+  id        String  @id @default(cuid()) @db.VarChar(30)
+  guideId   String  @db.VarChar(30)
+  guide     Guide   @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  order     Int
+  titleEn   String  @db.VarChar(200)
+  titleUr   String  @db.VarChar(260)
+  bodyEn    String  @db.Text
+  bodyUr    String  @db.Text
+  counterEn String? @db.VarChar(160)
+  counterUr String? @db.VarChar(200)
+  tipEn     String? @db.VarChar(500)
+  tipUr     String? @db.VarChar(650)
+
+  @@unique([guideId, order])
+}
+
+model GuideTip {
+  id        String  @id @default(cuid()) @db.VarChar(30)
+  guideId   String  @db.VarChar(30)
+  guide     Guide   @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  textEn    String  @db.VarChar(500)
+  textUr    String  @db.VarChar(650)
+  isWarning Boolean @default(false)
+  sortOrder Int     @default(0)
+
+  @@index([guideId, sortOrder])
+}
+
+model GuideFaq {
+  id         String @id @default(cuid()) @db.VarChar(30)
+  guideId    String @db.VarChar(30)
+  guide      Guide  @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  questionEn String @db.VarChar(250)
+  questionUr String @db.VarChar(320)
+  answerEn   String @db.Text
+  answerUr   String @db.Text
+  sortOrder  Int    @default(0)
+
+  @@index([guideId, sortOrder])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Community
+// ─────────────────────────────────────────────────────────────────────────────
+
+model VerificationVote {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  guideId   String   @db.VarChar(30)
+  guide     Guide    @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  cycle     Int      @default(1)
+  ipHash    String   @db.VarChar(64)
+  createdAt DateTime @default(now())
+
+  @@unique([guideId, cycle, ipHash])
+  @@index([guideId, createdAt])
+}
+
+model CommunityReport {
+  id          String       @id @default(cuid()) @db.VarChar(30)
+  guideId     String       @db.VarChar(30)
+  guide       Guide        @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  type        ReportType
+  message     String       @db.Text
+  reportedFee Int?
+  visitedOn   DateTime?
+  contact     String?      @db.VarChar(150)
+  locale      String       @default("en") @db.VarChar(5)
+  ipHash      String       @db.VarChar(64)
+  status      ReportStatus @default(PENDING)
+  adminNote   String?      @db.Text
+  reviewedAt  DateTime?
+  reviewedBy  String?      @db.VarChar(30)
+  reviewer    AdminUser?   @relation(fields: [reviewedBy], references: [id], onDelete: SetNull)
+  createdAt   DateTime     @default(now())
+
+  @@index([status, createdAt])
+  @@index([guideId, status])
+  @@index([reviewedBy])
+}
+
+model MissingSearch {
+  id              String   @id @default(cuid()) @db.VarChar(30)
+  normalizedQuery String   @db.VarChar(130)
+  cityKey         String   @default("all") @db.VarChar(60)
+  sampleQuery     String   @db.VarChar(150)
+  locale          String   @default("en") @db.VarChar(5)
+  count           Int      @default(1)
+  firstSeenAt     DateTime @default(now())
+  lastSeenAt      DateTime @default(now())
+  isDismissed     Boolean  @default(false)
+  resolvedGuideId String?  @db.VarChar(30)
+  resolvedGuide   Guide?   @relation(fields: [resolvedGuideId], references: [id], onDelete: SetNull)
+
+  @@unique([normalizedQuery, cityKey])
+  @@index([isDismissed, count(sort: Desc)])
+  @@index([resolvedGuideId])
+}
+
+model GuideRequest {
+  id              String        @id @default(cuid()) @db.VarChar(30)
+  cityId          String?       @db.VarChar(30)
+  city            City?         @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  cityName        String?       @db.VarChar(80)
+  officeName      String        @db.VarChar(150)
+  processName     String        @db.VarChar(200)
+  details         String?       @db.Text
+  locale          String        @default("en") @db.VarChar(5)
+  ipHash          String        @db.VarChar(64)
+  status          RequestStatus @default(OPEN)
+  resolvedGuideId String?       @db.VarChar(30)
+  resolvedGuide   Guide?        @relation(fields: [resolvedGuideId], references: [id], onDelete: SetNull)
+  createdAt       DateTime      @default(now())
+
+  @@index([status, createdAt])
+  @@index([cityId])
+  @@index([resolvedGuideId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin, security, ops
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Self-hosted admin accounts. Passwords are bcrypt hashes; sessions are
+/// signed JWT cookies. Bumping `sessionVersion` signs out every session.
+model AdminUser {
+  id             String    @id @default(cuid()) @db.VarChar(30)
+  email          String    @unique @db.VarChar(190)
+  passwordHash   String    @db.VarChar(100)
+  name           String?   @db.VarChar(100)
+  role           AdminRole @default(EDITOR)
+  isActive       Boolean   @default(true)
+  sessionVersion Int       @default(1)
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  reviewedReports CommunityReport[]
+  auditLogs       AuditLog[]
+}
+
+model AuditLog {
+  id        String     @id @default(cuid()) @db.VarChar(30)
+  actorId   String?    @db.VarChar(30)
+  actor     AdminUser? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action    String     @db.VarChar(80)
+  entity    String     @db.VarChar(60)
+  entityId  String     @db.VarChar(1000)
+  meta      Json?
+  createdAt DateTime   @default(now())
+
+  @@index([entity])
+  @@index([createdAt])
+  @@index([actorId])
+}
+
+/// Fixed-window rate limiter stored in the database (no Redis needed).
+model RateLimitHit {
+  key         String   @db.VarChar(120)
+  windowStart DateTime
+  count       Int      @default(1)
+
+  @@id([key, windowStart])
+  @@index([windowStart])
+}

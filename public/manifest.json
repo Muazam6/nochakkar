@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "NoChakkar.com — Government paperwork guides",
+  "short_name": "NoChakkar",
+  "description": "Step-by-step guides for Pakistani government paperwork: official fees, documents and counters. No agents, no chakkars.",
+  "lang": "en",
+  "dir": "auto",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F8F9FA",
+  "theme_color": "#0F172A",
+  "categories": ["government", "utilities", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Passport renewal", "short_name": "Passport", "url": "/guide/national/passport-renewal" },
+    { "name": "Search guides", "short_name": "Search", "url": "/?focus=search" }
+  ]
+}
